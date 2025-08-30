@@ -4,40 +4,14 @@ import os
 import hashlib
 import shutil
 from datetime import datetime
-import json
+import re
 import exifread
 
 # --- CONFIGURAÇÕES ---
-ARQUIVO_CONFIG_DISPOSITIVOS = "config_dispositivos.json"
-
-# Nomes dos prefixos e pastas
-PREFIXOS = {
-    "pessoal": "[PESSOAL]",
-    "terceiros": "[TERCEIROS]",
-    "whatsapp": "[WHATSAPP]",
-    "desconhecido": "[DESCONHECIDO]"
-}
-PASTAS = {
-    "pessoal": "Pessoais",
-    "terceiros": os.path.join("Recebidas", "Fotos de Terceiros"),
-    "whatsapp": os.path.join("Recebidas", "WhatsApp"),
-    "desconhecido": os.path.join("Recebidas", "Outras Recebidas"),
-    "promover": "✨ PROMOVER ✨",
-    "duplicatas": "Duplicatas (Quarentena)"
-}
+PASTA_ORIGEM = "ImagensParaOrganizar"
+PASTA_DESTINO_FINAL = "Fotos Organizadas"
+PASTA_DUPLICATAS = "Duplicatas (Quarentena)"
 # --- FIM DAS CONFIGURAÇÕES ---
-
-def carregar_config_dispositivos():
-    """Carrega as classificações de dispositivos de um arquivo JSON."""
-    if os.path.exists(ARQUIVO_CONFIG_DISPOSITIVOS):
-        with open(ARQUIVO_CONFIG_DISPOSITIVOS, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    return {}
-
-def salvar_config_dispositivos(config):
-    """Salva as classificações de dispositivos em um arquivo JSON."""
-    with open(ARQUIVO_CONFIG_DISPOSITIVOS, 'w', encoding='utf-8') as f:
-        json.dump(config, f, indent=4)
 
 def calcular_hash(caminho_arquivo):
     sha256_hash = hashlib.sha256()
@@ -46,7 +20,9 @@ def calcular_hash(caminho_arquivo):
             for byte_block in iter(lambda: f.read(4096), b""):
                 sha256_hash.update(byte_block)
         return sha256_hash.hexdigest()
-    except IOError: return None
+    except IOError:
+        print(f"Erro ao ler o arquivo: {caminho_arquivo}")
+        return None
 
 def obter_data_imagem(caminho_arquivo):
     try:
@@ -57,140 +33,108 @@ def obter_data_imagem(caminho_arquivo):
     except Exception: pass
     return datetime.fromtimestamp(os.path.getmtime(caminho_arquivo))
 
-def extrair_info_dispositivo(caminho_arquivo):
-    """Extrai a string 'fabricante modelo' ou 'whatsapp' dos metadados."""
+def obter_origem_simplificada(caminho_arquivo):
     nome_arquivo = os.path.basename(caminho_arquivo).lower()
     if "wa" in nome_arquivo or "whatsapp" in nome_arquivo:
-        return "whatsapp"
+        return "WHATSAPP"
     try:
         with open(caminho_arquivo, 'rb') as f:
             tags = exifread.process_file(f, stop_tag="Image Model", details=False)
-            if 'Image Make' in tags and 'Image Model' in tags:
-                fabricante = str(tags['Image Make']).strip().lower()
-                modelo = str(tags['Image Model']).strip().lower()
-                return f"{fabricante} {modelo}"
+            if 'Image Model' in tags:
+                modelo = str(tags['Image Model']).strip()
+                modelo_limpo = re.sub(r'[^a-zA-Z0-9_-]', '', modelo).upper()
+                return modelo_limpo if modelo_limpo else "DISPOSITIVO"
             if 'Image Software' in tags and 'whatsapp' in str(tags['Image Software']).lower():
-                return "whatsapp"
+                return "WHATSAPP"
     except Exception: pass
-    return None # Retorna None se não encontrar nada
+    return "DESCONHECIDO"
 
 def main():
-    print("--- Assistente de Organização de Imagens (Fase 1 - v4 com Descoberta) ---")
-
-    PASTA_ORIGEM = input('Qual a pasta a ser analisada?')
+    print("--- Assistente de Organização (v6 - Navega em Subpastas) ---")
 
     if not os.path.isdir(PASTA_ORIGEM):
         print(f"\nERRO: A pasta de origem '{PASTA_ORIGEM}' não foi encontrada.")
         input("Pressione Enter para sair."); return
 
-    # 1. Mapeamento de arquivos e extração de origens
-    print("\n[PASSO 1/4] Mapeando arquivos e descobrindo origens...")
-    arquivos_por_hash = {}
-    duplicatas = []
-    origens_descobertas = set()
-
-    with os.scandir(PASTA_ORIGEM) as it:
-        for entry in it:
-            if entry.is_file():
-                file_hash = calcular_hash(entry.path)
-                if file_hash:
-                    if file_hash in arquivos_por_hash:
-                        duplicatas.append(entry.path)
-                    else:
-                        info_dispositivo = extrair_info_dispositivo(entry.path)
-                        arquivos_por_hash[file_hash] = {"path": entry.path, "device": info_dispositivo}
-                        if info_dispositivo:
-                            origens_descobertas.add(info_dispositivo)
+    # 1. Mapear arquivos e encontrar duplicatas (AGORA NAVEGANDO EM SUBPASTAS)
+    print("\n[PASSO 1/3] Mapeando todos os arquivos (incluindo subpastas) e procurando duplicatas...")
+    arquivos_unicos = {}
+    duplicatas_para_mover = []
     
-    print(f"Encontrados {len(arquivos_por_hash)} arquivos únicos e {len(duplicatas)} duplicatas.")
-    
-    # 2. Modo Descoberta: Classificar novas origens
-    print("\n[PASSO 2/4] Verificando e classificando dispositivos...")
-    config_dispositivos = carregar_config_dispositivos()
-    novas_descobertas = False
-    for origem in sorted(list(origens_descobertas)):
-        if origem not in config_dispositivos:
-            if not novas_descobertas:
-                print("\n--- MODO DESCOBERTA DE DISPOSITIVOS ---")
-                novas_descobertas = True
+    # *** AQUI ESTÁ A MUDANÇA PRINCIPAL: USANDO OS.WALK() ***
+    for pasta_atual, subpastas, nomes_arquivos in os.walk(PASTA_ORIGEM):
+        for nome_arquivo in nomes_arquivos:
+            caminho_completo = os.path.join(pasta_atual, nome_arquivo)
             
-            if origem == "whatsapp":
-                print(f"> Origem 'whatsapp' será classificada como [WHATSAPP].")
-                config_dispositivos[origem] = "whatsapp"
+            # Ignora o próprio script se ele estiver na pasta de origem
+            if caminho_completo.endswith('.py'):
                 continue
 
-            while True:
-                try:
-                    resposta = input(f"Origem encontrada: '{origem}'. É um dispositivo pessoal seu? (s/n): ").lower()
-                    if resposta == 's':
-                        config_dispositivos[origem] = "pessoal"
-                        print(f"> OK! '{origem}' será tratado como [PESSOAL].\n")
-                        break
-                    elif resposta == 'n':
-                        config_dispositivos[origem] = "terceiros"
-                        print(f"> OK! '{origem}' será tratado como [TERCEIROS].\n")
-                        break
-                except KeyboardInterrupt: print("\nOperação cancelada."); return
+            file_hash = calcular_hash(caminho_completo)
+            if file_hash:
+                if file_hash in arquivos_unicos:
+                    duplicatas_para_mover.append(caminho_completo)
+                else:
+                    arquivos_unicos[file_hash] = caminho_completo
     
-    if novas_descobertas:
-        salvar_config_dispositivos(config_dispositivos)
-        print("--- Descoberta Concluída! Suas preferências foram salvas. ---")
+    print(f"Encontrados {len(arquivos_unicos)} arquivos únicos e {len(duplicatas_para_mover)} duplicatas em toda a estrutura de pastas.")
 
-    # 3. Planejamento da Organização
-    print("\n[PASSO 3/4] Planejando a organização e renomeação dos arquivos...")
-    plano_movimentacao = []
-    contadores = {cat: 0 for cat in PREFIXOS.keys()}
+    # 2. Planejar a renomeação
+    print("\n[PASSO 2/3] Planejando a renomeação dos arquivos...")
+    plano_de_movimentacao = []
+    if arquivos_unicos:
+        for hash_arquivo, caminho_original in arquivos_unicos.items():
+            data_imagem = obter_data_imagem(caminho_original)
+            origem = obter_origem_simplificada(caminho_original)
+            nome_original = os.path.basename(caminho_original)
+            
+            prefixo_data = data_imagem.strftime('%Y%m%d')
+            novo_nome = f"{prefixo_data}_{origem}_{nome_original}"
+            
+            plano_de_movimentacao.append({
+                "de": caminho_original,
+                "para": os.path.join(PASTA_DESTINO_FINAL, novo_nome)
+            })
 
-    for f_hash, f_info in arquivos_por_hash.items():
-        device_info = f_info["device"]
-        categoria = "desconhecido" # Padrão
-        if device_info and device_info in config_dispositivos:
-            categoria = config_dispositivos[device_info]
-        
-        contadores[categoria] += 1
-        data_imagem = obter_data_imagem(f_info["path"])
-        ano = data_imagem.strftime('%Y')
-        mes = data_imagem.strftime('%m_%B')
-        
-        pasta_destino_relativa = PASTAS[categoria]
-        pasta_destino_completa = os.path.join(pasta_destino_relativa, ano, mes)
-        
-        nome_original = os.path.basename(f_info["path"])
-        novo_nome = f"{PREFIXOS[categoria]}_{nome_original}"
-        
-        plano_movimentacao.append({"de": f_info["path"], "para": os.path.join(pasta_destino_completa, novo_nome)})
-
-    # 4. Relatório e Confirmação
+    # 3. Relatório e Confirmação
     print("\n--- RELATÓRIO DE AÇÕES ---")
-    print(f"Serão movidas {len(duplicatas)} duplicatas para a pasta '{PASTAS['duplicatas']}'.")
-    print("Os arquivos únicos serão RENOMEADOS com um prefixo e organizados:")
-    if contadores['pessoal'] > 0: print(f"  - {contadores['pessoal']} imagens -> '{PASTAS['pessoal']}' com prefixo {PREFIXOS['pessoal']}.")
-    if contadores['terceiros'] > 0: print(f"  - {contadores['terceiros']} imagens -> '{PASTAS['terceiros']}' com prefixo {PREFIXOS['terceiros']}.")
-    if contadores['whatsapp'] > 0: print(f"  - {contadores['whatsapp']} imagens -> '{PASTAS['whatsapp']}' com prefixo {PREFIXOS['whatsapp']}.")
-    if contadores['desconhecido'] > 0: print(f"  - {contadores['desconhecido']} imagens -> '{PASTAS['desconhecido']}' com prefixo {PREFIXOS['desconhecido']}.")
+    print(f"Serão movidas {len(duplicatas_para_mover)} duplicatas para a pasta '{PASTA_DUPLICATAS}'.")
+    print(f"Serão RENOMEADOS e movidos {len(plano_de_movimentacao)} arquivos únicos para a pasta '{PASTA_DESTINO_FINAL}'.")
+    if plano_de_movimentacao:
+        # Pega o nome do arquivo do plano para o exemplo
+        exemplo_nome_arquivo = os.path.basename(plano_de_movimentacao[0]['para'])
+        print(f"Exemplo de novo nome: '{exemplo_nome_arquivo}'")
     print("\nNENHUMA ALTERAÇÃO FOI FEITA AINDA.")
 
     try:
         confirmacao = input("\nVocê aprova a execução deste plano? (s/n): ").lower()
-        if confirmacao != 's': print("\nOperação cancelada."); return
-    except KeyboardInterrupt: print("\nOperação cancelada."); return
+        if confirmacao != 's':
+            print("\nOperação cancelada."); return
+    except KeyboardInterrupt:
+        print("\nOperação cancelada."); return
 
-    # 5. Execução
-    print("\n[PASSO 4/4] Executando o plano de organização...")
-    pastas_a_criar = set(p for p in PASTAS.values())
-    for item in plano_movimentacao:
-        pastas_a_criar.add(os.path.dirname(item["para"]))
-    for pasta in pastas_a_criar: os.makedirs(pasta, exist_ok=True)
+    # 4. Execução
+    print("\n[PASSO 3/3] Executando o plano de organização...")
+    os.makedirs(PASTA_DESTINO_FINAL, exist_ok=True)
+    os.makedirs(PASTA_DUPLICATAS, exist_ok=True)
 
-    for duplicata in duplicatas:
-        shutil.move(duplicata, os.path.join(PASTAS['duplicatas'], os.path.basename(duplicata)))
-    print(f"✓ {len(duplicatas)} duplicatas movidas.")
+    for caminho_duplicata in duplicatas_para_mover:
+        try:
+            shutil.move(caminho_duplicata, os.path.join(PASTA_DUPLICATAS, os.path.basename(caminho_duplicata)))
+        except FileNotFoundError:
+            # Isso pode acontecer se uma duplicata estava em uma pasta que foi movida/removida
+            print(f"Aviso: Não foi possível mover a duplicata '{caminho_duplicata}', talvez já tenha sido processada.")
+    print(f"✓ {len(duplicatas_para_mover)} duplicatas processadas.")
 
-    for item in plano_movimentacao:
-        shutil.move(item["de"], item["para"])
-    print(f"✓ {len(plano_movimentacao)} arquivos únicos renomeados e organizados.")
+    for item in plano_de_movimentacao:
+        try:
+            shutil.move(item["de"], item["para"])
+        except FileNotFoundError:
+            print(f"Aviso: Não foi possível mover '{item['de']}', talvez já tenha sido processado como parte de uma duplicata.")
+    print(f"✓ {len(plano_de_movimentacao)} arquivos únicos renomeados e organizados.")
 
     print("\n--- ORGANIZAÇÃO CONCLUÍDA! ---")
+    print("Dica: As pastas vazias que sobraram em 'ImagensParaOrganizar' podem ser apagadas manualmente.")
     input("Pressione Enter para sair.")
 
 if __name__ == "__main__":
