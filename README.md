@@ -7,6 +7,11 @@ Um utilitário simples e poderoso para Windows que ajuda a organizar suas fotos 
 
 ---
 
+## 📜 Licença
+
+Este projeto é distribuído sob a Licença MIT. Veja o arquivo [LICENSE](LICENSE) para mais detalhes.
+
+
 ## ✨ Funcionalidades Principais
 
 *   **Interface Gráfica Simples:** Fácil de usar, sem necessidade de linha de comando.
@@ -46,6 +51,3 @@ Este projeto foi construído com Python e utiliza as seguintes tecnologias:
 3.  Crie um ambiente virtual: `python -m venv venv` e ative-o.
 4.  Instale as dependências: `pip install -r requirements.txt` *(você precisará criar este arquivo, veja abaixo )*
 5.  Execute a aplicação: `python app_gui.py`
-
-### Criando o `requirements.txt`
-Para facilitar a vida de outros desenvolvedores, crie um arquivo `requirements.txt` com o seguinte comando:
